@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, platform } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { connect } from "node:net";
 
 const state = mkdtempSync(join(tmpdir(), "pi-elevated-test-"));
@@ -36,10 +37,13 @@ async function withTimeout(promise, ms, label) {
   return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`timeout: ${label}`)), ms))]);
 }
 
-test("daemon: bad token rejected, approval gates exec, stop works", async () => {
+// Unix-socket daemon end-to-end. On Windows the daemon speaks HTTP and the
+// elevation check (isWindowsAdmin) cannot be faked via getuid, so this test
+// only runs on unix-like systems; the HTTP transport is covered manually.
+test("daemon: bad token rejected, approval gates exec, stop works", { skip: platform() === "win32" && "unix-socket e2e; Windows http transport covered manually" }, async () => {
   const daemon = spawn("node", ["--input-type=module", "-e",
     "process.getuid = () => 0; import('./dist/daemon.js').then((m) => m.runDaemon());"],
-    { cwd: new URL("..", import.meta.url).pathname, env: { ...process.env, XDG_STATE_HOME: state }, stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: fileURLToPath(new URL("..", import.meta.url)), env: { ...process.env, XDG_STATE_HOME: state }, stdio: ["ignore", "pipe", "pipe"] });
   daemon.stderr.on("data", (d) => process.stderr.write(`[daemon] ${d}`));
   try {
     // Wait for endpoint file

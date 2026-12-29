@@ -1,6 +1,8 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
+import { isIP } from "node:net";
+import { readFileSync } from "node:fs";
 
 export const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 export const MAX_OUTPUT_LINES = 2000;
@@ -10,7 +12,8 @@ export type ClientKind = "extension" | "cli";
 
 export interface AuthMessage {
   type: "auth";
-  token: string;
+  token?: string;
+  apiKey?: string;
   client: ClientKind;
   cwd?: string;
   pid?: number;
@@ -120,6 +123,28 @@ export function tokenMatches(candidate: unknown, expected: string): boolean {
   }
 }
 
+export type TransportKind = "unix" | "tcp" | "http";
+
+/** True for 127.0.0.0/8, ::1 and "localhost". */
+export function isLoopbackAddress(host: string): boolean {
+  if (host === "localhost" || host === "::1") return true;
+  return isIP(host) === 4 && host.startsWith("127.");
+}
+
+/**
+ * Validates a --bind/--apikey combination and returns the resolved host.
+ * Non-loopback binds require an API key (the token file is not readable by
+ * remote clients, so the key is the only credential that can work there).
+ */
+export function resolveBind(bind: string | undefined, apiKey: string | undefined): string {
+  const host = bind || "127.0.0.1";
+  if (host !== "localhost" && !isIP(host)) throw new Error(`invalid --bind address: ${bind}`);
+  if (!isLoopbackAddress(host) && !apiKey) {
+    throw new Error(`refusing to bind to non-loopback address ${host} without --apikey`);
+  }
+  return host;
+}
+
 export function stateDir(): string {
   if (platform() === "win32") {
     return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "pi-elevated");
@@ -139,6 +164,28 @@ export function pidPath(): string {
   return join(stateDir(), "daemon.pid");
 }
 
+/**
+ * User-only file carrying start config (--apikey/--bind) to the elevated
+ * daemon. UAC elevation (Start-Process -Verb RunAs) does NOT inherit the
+ * caller's environment, so `pi-elevated start` on Windows writes the config
+ * here; the daemon reads it as a fallback after flags and env vars.
+ */
+export function startConfigPath(): string {
+  return join(stateDir(), "start-config.json");
+}
+
+export interface StartConfig { apiKey?: string; bind?: string }
+
+export function readStartConfig(): StartConfig {
+  try {
+    const cfg = JSON.parse(readFileSync(startConfigPath(), "utf8")) as Partial<StartConfig>;
+    return {
+      apiKey: typeof cfg.apiKey === "string" ? cfg.apiKey : undefined,
+      bind: typeof cfg.bind === "string" ? cfg.bind : undefined,
+    };
+  } catch { return {}; }
+}
+
 export function socketPath(): string {
   if (platform() === "win32") {
     return `\\\\.\\pipe\\pi-elevated-${process.pid}`;
@@ -152,12 +199,24 @@ export function isElevated(): boolean {
 }
 
 export interface EndpointInfo {
-  kind: "unix" | "pipe";
-  path: string;
+  kind: TransportKind;
+  /** Unix socket path (kind === "unix"). */
+  path?: string;
+  /** Bind host (kind === "tcp" | "http"). */
+  host?: string;
+  /** Bound port (kind === "tcp" | "http"). */
+  port?: number;
   pid: number;
   startedAt: string;
   elevated: boolean;
   elevatedUser: string;
+}
+
+/** Base URL for http endpoints, or undefined for unix/tcp sockets. */
+export function httpBase(ep: EndpointInfo): string | undefined {
+  return ep.kind === "http" && ep.host && ep.port
+    ? `http://${ep.host.includes(":") ? `[${ep.host}]` : ep.host}:${ep.port}`
+    : undefined;
 }
 
 export function truncateOutput(text: string): string {

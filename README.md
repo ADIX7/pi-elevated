@@ -11,7 +11,13 @@ and executes `bash -c` / `pwsh -Command` on its behalf. No GUI anywhere.
 - The daemon generates a fresh random GUID token on every start, writes it
   (user-only, `0600`) plus an `endpoint.json` to the state dir
   (`~/.local/state/pi-elevated` on Linux, `%LOCALAPPDATA%\pi-elevated` on
-  Windows), and listens on a Unix socket / named pipe. No TCP listener.
+  Windows), and listens on one of:
+  - **Windows: HTTP** on `127.0.0.1` (or `--bind <ip>`). Named pipes are not
+    usable here: Windows blocks non-elevated clients from pipes owned by an
+    elevated (High integrity) process, and neither Node nor the standard ACL
+    tools can change a pipe's security descriptor. HTTP on loopback has no
+    such boundary.
+  - **Linux/macOS: a unix socket** by default, or **TCP** with `--tcp`.
 - The Pi extension registers an `elevated_bash` tool, **disabled by default**.
   `/elevated on` authenticates with the token; the daemon then creates a
   *pending* connection. A human must approve it — via the TUI confirm dialog,
@@ -44,11 +50,25 @@ Then in Pi: `/elevated on` → approve → ask the agent to use `elevated_bash`.
 
 | Command | Description |
 |---|---|
-| `pi-elevated start` | Start the daemon elevated |
-| `pi-elevated daemon` | Run the daemon (must already be elevated) |
+| `pi-elevated start [options]` | Start the daemon elevated |
+| `pi-elevated daemon [options]` | Run the daemon (must already be elevated) |
 | `pi-elevated status` | Daemon state, pending approvals |
 | `pi-elevated approve <id>` / `deny <id>` | Approve / deny a pending connection |
 | `pi-elevated stop` | Stop the daemon |
+
+Options for `start` / `daemon`:
+
+| Option | Description |
+|---|---|
+| `--tcp` | Use TCP instead of a unix socket (unix-like systems only) |
+| `--bind <ip>` | Bind address for the http (Windows) or tcp server; default `127.0.0.1`. Non-loopback requires `--apikey` |
+| `--apikey <key>` | Require this API key from every client (env fallback: `PI_ELEVATED_API_KEY`) |
+
+Authentication: without `--apikey`, clients prove local file access with the
+per-start token (`0600`). With `--apikey`, every request must carry the key
+(`x-api-key` header over HTTP / `apiKey` field on socket transports) and the
+token is not required — this is what makes binding to a routable address
+possible. The Pi extension reads the key from `PI_ELEVATED_API_KEY`.
 
 ## Development
 
@@ -61,8 +81,17 @@ npm test          # builds + runs node:test tests
 
 - The token proves the client read a user-only file; it is **not** a
   substitute for approval — a human must still approve each connection.
-- On Windows, Node cannot set a named-pipe security descriptor, so the pipe
-  uses a random per-start name plus token + approval gating. Verify the
-  effective pipe ACL on your Windows build.
+- An API key configured with `--apikey` is required for every request when
+  set, but is still **not** a substitute for per-connection approval.
+- Binding to a non-loopback address **requires** `--apikey` (the daemon
+  refuses to start otherwise) and exposes an unencrypted HTTP endpoint —
+  put it behind TLS (reverse proxy) or keep it on loopback. On Windows a
+  firewall prompt may appear for non-loopback binds.
+- On Unix, `start` passes `--apikey`/`--bind` to the elevated helper via argv
+  (sudo/pkexec/run0 strip the environment), so the key is briefly visible in
+  the process list to other local users. On Windows, UAC elevation drops the
+  environment entirely, so `start` stages the config in a user-only
+  (`0600`) `start-config.json` in the state dir; the daemon reads it as a
+  fallback and deletes it on shutdown.
 - Child processes are killed via process-group kill (Linux) or
   `taskkill /T` (Windows) on timeout/abort.

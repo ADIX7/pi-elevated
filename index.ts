@@ -3,9 +3,13 @@
  *
  * Adds an `elevated_bash` tool backed by a separate elevated daemon
  * (`pi-elevated start`). Pi itself stays unprivileged. The tool is OFF by
- * default; `/elevated on` authenticates to the daemon with its per-start
- * GUID token and requires explicit human approval (TUI confirm, or
- * `pi-elevated approve <id>` from a terminal in headless mode).
+ * default; `/elevated on` authenticates to the daemon (per-start GUID token,
+ * or the PI_ELEVATED_API_KEY env var when the daemon runs with --apikey) and
+ * requires explicit human approval (TUI confirm, or `pi-elevated approve <id>`
+ * from a terminal in headless mode).
+ *
+ * Transport: HTTP on Windows (the daemon listens on 127.0.0.1 or a --bind
+ * address), unix socket / TCP elsewhere — decided by endpoint.json.
  *
  * Install: `pi install npm:@adix7/pi-elevated`, plus `npm install -g @adix7/pi-elevated`
  * for the companion CLI (or build from source).
@@ -19,6 +23,7 @@ import { readFileSync } from "node:fs";
 
 const TOOL = "elevated_bash";
 const APPROVAL_WAIT_MS = 5 * 60 * 1000;
+const APPROVAL_POLL_MS = 500;
 
 function stateDir(): string {
   return platform() === "win32"
@@ -26,12 +31,22 @@ function stateDir(): string {
     : join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "pi-elevated");
 }
 
-interface Endpoint { kind: "unix" | "pipe"; path: string; pid: number; elevated: boolean; elevatedUser: string }
+interface Endpoint { kind: "unix" | "tcp" | "http"; path?: string; host?: string; port?: number; pid: number; elevated: boolean; elevatedUser: string }
 interface Pending { connectionId: string; cwd?: string; pid?: number; expiresAt: string }
 type ServerMsg = Record<string, unknown> & { type: string };
 
 function readJson<T>(path: string): T | undefined {
   try { return JSON.parse(readFileSync(path, "utf8")) as T; } catch { return undefined; }
+}
+
+function apiKeyEnv(): string | undefined {
+  return process.env.PI_ELEVATED_API_KEY?.trim() || undefined;
+}
+
+function httpBaseOf(ep: Endpoint): string | undefined {
+  return ep.kind === "http" && ep.host && ep.port
+    ? `http://${ep.host.includes(":") ? `[${ep.host}]` : ep.host}:${ep.port}`
+    : undefined;
 }
 
 class ElevatedClient {
@@ -40,8 +55,11 @@ class ElevatedClient {
   private waiters = new Map<string, { resolve: (msg: ServerMsg) => void; reject: (err: Error) => void }>();
   private execHandler?: (msg: ServerMsg) => void;
   sessionId?: string;
+  private http?: { base: string; headers: Record<string, string> };
 
-  get connected(): boolean { return !!this.socket && !this.socket.destroyed; }
+  get connected(): boolean {
+    return this.http ? !!this.sessionId : !!this.socket && !this.socket.destroyed;
+  }
 
   private send(msg: object): void {
     this.socket?.write(JSON.stringify(msg) + "\n");
@@ -66,13 +84,47 @@ class ElevatedClient {
     if (w) { this.waiters.delete(msg.type); w.resolve(msg); }
   }
 
-  /** Open the socket, authenticate, and return the pending approval request. */
+  private async httpPost(path: string, body: object, extraHeaders?: Record<string, string>): Promise<ServerMsg> {
+    const res = await fetch(`${this.http!.base}${path}`, {
+      method: "POST",
+      headers: { ...this.http!.headers, ...extraHeaders },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    let msg: ServerMsg = {};
+    try { msg = await res.json() as ServerMsg; } catch { /* non-JSON error */ }
+    if (!res.ok || msg.type === "error") throw new Error(String(msg.message ?? `http ${res.status}`));
+    return msg;
+  }
+
+  /** Authenticate and return the pending approval request. */
   async connect(cwd: string): Promise<Pending> {
     const ep = readJson<Endpoint>(join(stateDir(), "endpoint.json"));
     let token: string | undefined;
     try { token = readFileSync(join(stateDir(), "token"), "utf8").trim() || undefined; } catch { /* fall through */ }
-    if (!ep || !token) throw new Error("pi-elevated daemon not running — run `pi-elevated start` first");
-    const socket = connect(ep.path);
+    const apiKey = apiKeyEnv();
+    if (!ep || (!token && !apiKey)) throw new Error("pi-elevated daemon not running — run `pi-elevated start` first");
+
+    const base = httpBaseOf(ep);
+    if (base) {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (apiKey) headers["x-api-key"] = apiKey;
+      if (token) headers["authorization"] = `Bearer ${token}`;
+      this.http = { base, headers };
+      const res = await fetch(`${base}/auth`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ client: "extension", cwd, pid: process.pid, token, apiKey }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      let reply: ServerMsg = {};
+      try { reply = await res.json() as ServerMsg; } catch { /* non-JSON error */ }
+      if (reply.type === "error") throw new Error(String(reply.message ?? `http ${res.status}`));
+      if (reply.type !== "auth_ok" || !reply.pending) throw new Error("daemon did not return a pending approval");
+      return reply.pending as Pending;
+    }
+
+    const socket = connect(ep.path as string);
     this.socket = socket;
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
@@ -86,7 +138,7 @@ class ElevatedClient {
     socket.on("close", () => { this.socket = undefined; });
     socket.on("error", () => { /* close handler cleans up */ });
     const replyPromise = this.waitFor("auth_ok", 10_000);
-    this.send({ type: "auth", token, client: "extension", cwd, pid: process.pid });
+    this.send({ type: "auth", token, apiKey, client: "extension", cwd, pid: process.pid });
     const reply = await replyPromise.catch(() => { throw new Error("daemon did not accept authentication"); });
     if (reply.type !== "auth_ok" || !reply.pending) throw new Error("daemon did not return a pending approval");
     return reply.pending as Pending;
@@ -94,13 +146,32 @@ class ElevatedClient {
 
   /** Send the approval decision for a pending connection and wait for the verdict. */
   async decide(pending: Pending, approved: boolean): Promise<string> {
+    if (this.http) {
+      if (!approved) { this.close(); throw new Error("connection not approved"); }
+      await this.httpPost("/approve", { connectionId: pending.connectionId, approved: true });
+      return this.waitForApproval(pending.connectionId);
+    }
     this.send({ type: "approve", connectionId: pending.connectionId, approved });
     if (!approved) { this.close(); throw new Error("connection not approved"); }
-    return this.waitForApproval();
+    return this.waitForApproval(pending.connectionId);
   }
 
   /** Wait passively for approval driven from another terminal (`pi-elevated approve`). */
-  async waitForApproval(): Promise<string> {
+  async waitForApproval(connectionId: string): Promise<string> {
+    if (this.http) {
+      const deadline = Date.now() + APPROVAL_WAIT_MS;
+      for (;;) {
+        const res = await fetch(`${this.http!.base}/pending/${encodeURIComponent(connectionId)}`, {
+          headers: this.http!.headers,
+          signal: AbortSignal.timeout(10_000),
+        });
+        const msg = await res.json() as { status?: string; sessionId?: string; message?: string };
+        if (msg.status === "approved" && msg.sessionId) { this.sessionId = msg.sessionId; return msg.sessionId; }
+        if (msg.status === "denied" || msg.status === "expired") throw new Error("approval timed out or was denied");
+        if (Date.now() > deadline) throw new Error("approval timed out or was denied");
+        await new Promise((r) => setTimeout(r, APPROVAL_POLL_MS));
+      }
+    }
     const msg = await this.waitFor("approved", APPROVAL_WAIT_MS).catch(() => { throw new Error("approval timed out or was denied"); });
     this.sessionId = String(msg.sessionId);
     return this.sessionId;
@@ -108,6 +179,57 @@ class ElevatedClient {
 
   async exec(command: string, cwd: string | undefined, timeoutMs: number | undefined, signal: AbortSignal | undefined): Promise<{ text: string; exitCode: number | null; timedOut: boolean; durationMs: number }> {
     if (!this.connected || !this.sessionId) throw new Error("not connected to an approved elevated session");
+
+    if (this.http) {
+      const { base, headers } = this.http;
+      const sid = this.sessionId;
+      const res = await fetch(`${base}/exec`, {
+        method: "POST",
+        headers: { ...headers, "x-session-id": sid },
+        body: JSON.stringify({ command, cwd, timeoutMs }),
+      });
+      if (!res.ok || !res.body) {
+        let msg: ServerMsg = {};
+        try { msg = await res.json() as ServerMsg; } catch { /* non-JSON error */ }
+        throw new Error(String(msg.message ?? `exec failed (http ${res.status})`));
+      }
+      // Abort is a separate request: killing the fetch would orphan the child.
+      const onAbort = () => {
+        void fetch(`${base}/abort`, { method: "POST", headers: { ...headers, "x-session-id": sid }, body: "{}" }).catch(() => {});
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      let stdout = ""; let stderr = "";
+      let done: { exitCode: number | null; timedOut: boolean; durationMs: number } | undefined;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      try {
+        for (;;) {
+          const { value, done: streamDone } = await reader.read();
+          if (streamDone) break;
+          buf += decoder.decode(value, { stream: true });
+          let nl: number;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line) as ServerMsg;
+            if (msg.type === "output") {
+              if (msg.stream === "stdout") stdout += String(msg.data); else stderr += String(msg.data);
+            } else if (msg.type === "exec_done") {
+              done = { exitCode: msg.exitCode as number | null, timedOut: !!msg.timedOut, durationMs: Number(msg.durationMs) };
+            } else if (msg.type === "error") {
+              throw new Error(String(msg.message));
+            }
+          }
+        }
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
+      if (!done) throw new Error("daemon closed the exec stream before completion");
+      const text = stdout + (stderr ? (stdout ? "\n" : "") + stderr : "");
+      return { ...done, text };
+    }
+
     let stdout = ""; let stderr = "";
     const done = new Promise<{ exitCode: number | null; timedOut: boolean; durationMs: number }>((resolve, reject) => {
       this.execHandler = (msg) => {
@@ -132,6 +254,16 @@ class ElevatedClient {
   }
 
   close(): void {
+    if (this.http) {
+      if (this.sessionId) {
+        const { base, headers } = this.http;
+        const sid = this.sessionId;
+        void fetch(`${base}/close`, { method: "POST", headers: { ...headers, "x-session-id": sid }, body: "{}" }).catch(() => {});
+      }
+      this.http = undefined;
+      this.sessionId = undefined;
+      return;
+    }
     if (this.connected) this.send({ type: "close" });
     this.socket?.destroy();
     this.socket = undefined;
@@ -199,7 +331,7 @@ export default function (pi: ExtensionAPI) {
       }
       if (action === "status") {
         const ep = readJson<Endpoint>(join(stateDir(), "endpoint.json"));
-        ctx.ui.notify(ep ? `elevated: ${enabled ? "on" : "off"} — daemon pid ${ep.pid} (${ep.elevatedUser})` : "elevated: off — daemon not running", "info");
+        ctx.ui.notify(ep ? `elevated: ${enabled ? "on" : "off"} — daemon pid ${ep.pid} (${ep.elevatedUser}, ${ep.kind})` : "elevated: off — daemon not running", "info");
         return;
       }
       if (action !== "on") { ctx.ui.notify("Usage: /elevated on|off|status", "warning"); return; }
@@ -237,7 +369,7 @@ export default function (pi: ExtensionAPI) {
       } else {
         ctx.ui.notify(`Waiting for approval — run: pi-elevated approve ${pending.connectionId} (expires ${pending.expiresAt})`, "info");
         try {
-          await c.waitForApproval();
+          await c.waitForApproval(pending.connectionId);
         } catch (err) {
           c.close();
           ctx.ui.notify(`Approval failed: ${(err as Error).message}`, "error");

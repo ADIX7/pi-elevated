@@ -1,18 +1,33 @@
 {
   "name": "@adix7/pi-elevated",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run elevated commands from Pi via a separate elevated daemon (no GUI).",
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "license": "MIT",
-  "files": ["index.ts", "src/", "dist/", "README.md"],
-  "bin": { "pi-elevated": "./dist/cli.js" },
-  "pi": { "extensions": ["./index.ts"] },
+  "files": [
+    "index.ts",
+    "src/",
+    "dist/",
+    "README.md"
+  ],
+  "bin": {
+    "pi-elevated": "./dist/cli.js"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
   },
-  "engines": { "node": ">=22.19" },
+  "engines": {
+    "node": ">=22.19"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -23,5 +38,7 @@
     "jiti": "^2.7.0",
     "typescript": "^5.6.0"
   },
-  "publishConfig": { "access": "public" }
+  "publishConfig": {
+    "access": "public"
+  }
 }
