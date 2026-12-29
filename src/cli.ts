@@ -3,11 +3,12 @@ import { connect, type Socket } from "node:net";
 import { existsSync, readFileSync } from "node:fs";
 import { platform, homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { runDaemon } from "./daemon";
-import { startElevatedDaemon } from "./elevate";
-import { endpointPath, stateDir, tokenPath, type EndpointInfo } from "./protocol";
+import { fileURLToPath } from "node:url";
+import { runDaemon } from "./daemon.js";
+import { startElevatedDaemon } from "./elevate.js";
+import { endpointPath, stateDir, tokenPath, type EndpointInfo } from "./protocol.js";
 
-const scriptPath = join(dirname(__filename), "cli.js");
+const scriptPath = join(dirname(fileURLToPath(import.meta.url)), "cli.js");
 
 function readEndpoint(): EndpointInfo | undefined {
   try { return JSON.parse(readFileSync(endpointPath(), "utf8")) as EndpointInfo; } catch { return undefined; }
@@ -60,7 +61,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     case "start": {
       if (platform() === "win32") {
-        const { isWindowsAdmin } = await import("./elevate");
+        const { isWindowsAdmin } = await import("./elevate.js");
         if (isWindowsAdmin()) { await runDaemon(); return 0; }
       } else if (process.getuid?.() === 0) { await runDaemon(); return 0; }
       if (readEndpoint() && readToken()) {

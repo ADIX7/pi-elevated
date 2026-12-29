@@ -6,9 +6,9 @@ import {
   APPROVAL_TIMEOUT_MS, generateToken, isElevated, tokenMatches,
   endpointPath, pidPath, socketPath, stateDir, tokenPath,
   type ClientMessage, type PendingInfo, type ServerMessage,
-} from "./protocol";
-import { runCommand, type ExecResult } from "./exec";
-import { elevatedUser, isWindowsAdmin } from "./elevate";
+} from "./protocol.js";
+import { runCommand, type ExecResult } from "./exec.js";
+import { elevatedUser, isWindowsAdmin } from "./elevate.js";
 
 interface Pending {
   info: PendingInfo;

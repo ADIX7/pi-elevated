@@ -7,8 +7,8 @@
  * GUID token and requires explicit human approval (TUI confirm, or
  * `pi-elevated approve <id>` from a terminal in headless mode).
  *
- * Install: copy this directory to ~/.pi/agent/extensions/pi-elevated/
- * and install the companion CLI (npm install -g pi-elevated, or build from source).
+ * Install: `pi install npm:@adix7/pi-elevated`, plus `npm install -g @adix7/pi-elevated`
+ * for the companion CLI (or build from source).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";

@@ -1,10 +1,10 @@
-const { test } = require("node:test");
-const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
-const { mkdtempSync, readFileSync } = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join } = require("node:path");
-const { connect } = require("node:net");
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { connect } from "node:net";
 
 const state = mkdtempSync(join(tmpdir(), "pi-elevated-test-"));
 
@@ -37,9 +37,9 @@ async function withTimeout(promise, ms, label) {
 }
 
 test("daemon: bad token rejected, approval gates exec, stop works", async () => {
-  const daemon = spawn("node", ["-e",
-    "process.getuid = () => 0; require('./dist/daemon').runDaemon();"],
-    { cwd: join(__dirname, ".."), env: { ...process.env, XDG_STATE_HOME: state }, stdio: ["ignore", "pipe", "pipe"] });
+  const daemon = spawn("node", ["--input-type=module", "-e",
+    "process.getuid = () => 0; import('./dist/daemon.js').then((m) => m.runDaemon());"],
+    { cwd: new URL("..", import.meta.url).pathname, env: { ...process.env, XDG_STATE_HOME: state }, stdio: ["ignore", "pipe", "pipe"] });
   daemon.stderr.on("data", (d) => process.stderr.write(`[daemon] ${d}`));
   try {
     // Wait for endpoint file

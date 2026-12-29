@@ -30,10 +30,13 @@ and executes `bash -c` / `pwsh -Command` on its behalf. No GUI anywhere.
 ## Install
 
 ```bash
-npm install -g pi-elevated          # or: git clone … && npm ci && npm run build && npm link
-ln -s /path/to/pi-elevated/extension ~/.pi/agent/extensions/pi-elevated
+pi install npm:@adix7/pi-elevated   # registers the extension in Pi
+npm install -g @adix7/pi-elevated   # puts the `pi-elevated` CLI on PATH
 pi-elevated start                   # approve the elevation prompt
 ```
+
+From a checkout instead: `pi install /absolute/path/to/pi-elevated`, then
+`npm ci && npm run build && npm link` for the CLI.
 
 Then in Pi: `/elevated on` → approve → ask the agent to use `elevated_bash`.
 

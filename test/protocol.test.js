@@ -1,6 +1,6 @@
-const { test } = require("node:test");
-const assert = require("node:assert/strict");
-const { tokenMatches, generateToken, truncateOutput } = require("../dist/protocol");
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { tokenMatches, generateToken, truncateOutput } from "../dist/protocol.js";
 
 test("tokenMatches accepts only the exact token", () => {
   const token = generateToken();
