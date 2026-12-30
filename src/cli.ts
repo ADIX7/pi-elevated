@@ -13,7 +13,7 @@ import {
 
 const scriptPath = join(dirname(fileURLToPath(import.meta.url)), "cli.js");
 
-interface CliFlags { tcp: boolean; bind?: string; apikey?: string }
+interface CliFlags { tcp: boolean; bind?: string; apikey?: string; stateDir?: string }
 interface ParsedArgs { cmd?: string; rest: string[]; flags: CliFlags }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -27,6 +27,8 @@ function parseArgs(argv: string[]): ParsedArgs {
     else if (a === "--apikey") flags.apikey = argv[++i];
     else if (a.startsWith("--bind=")) flags.bind = a.slice("--bind=".length);
     else if (a.startsWith("--apikey=")) flags.apikey = a.slice("--apikey=".length);
+    else if (a === "--state-dir") flags.stateDir = argv[++i];
+    else if (a.startsWith("--state-dir=")) flags.stateDir = a.slice("--state-dir=".length);
     else if (a.startsWith("-") && a.length > 1) { console.error(`unknown option: ${a}`); process.exit(2); }
     else if (cmd === undefined) cmd = a;
     else rest.push(a);
@@ -126,6 +128,10 @@ Options (start/daemon):
                                   (default 127.0.0.1; non-loopback requires --apikey)
   --apikey <key>                  Require this API key from all clients
                                   (env fallback: PI_ELEVATED_API_KEY)
+  --state-dir <dir>               State dir for the daemon (default: the
+                                  invoking user's). start passes this
+                                  automatically; set it only when invoking
+                                  daemon directly after elevation.
 
 Transports: Windows uses HTTP on 127.0.0.1 (named pipes are unusable across the
 UAC elevation boundary). Unix-like systems use a unix socket by default, or TCP
@@ -140,7 +146,7 @@ async function main({ cmd, rest, flags }: ParsedArgs): Promise<number> {
     case "daemon": {
       const isWin = platform() === "win32";
       const transport: TransportKind = isWin ? "http" : (flags.tcp ? "tcp" : "unix");
-      await runDaemon({ apiKey, bind: flags.bind, transport });
+      await runDaemon({ apiKey, bind: flags.bind, transport, stateDir: flags.stateDir });
       // runDaemon() resolves once the server is listening; the server handle
       // keeps the event loop alive. Never exit here — the daemon lives on and
       // exits via its own shutdown() (SIGINT/SIGTERM/`stop`).
@@ -161,7 +167,7 @@ async function main({ cmd, rest, flags }: ParsedArgs): Promise<number> {
         catch (err) { console.error((err as Error).message); return 1; }
       }
       if (isWin ? isWindowsAdmin() : process.getuid?.() === 0) {
-        await runDaemon({ apiKey, bind: flags.bind, transport });
+        await runDaemon({ apiKey, bind: flags.bind, transport, stateDir: flags.stateDir });
         await new Promise<never>(() => {});
         return 0;
       }
@@ -213,9 +219,28 @@ async function main({ cmd, rest, flags }: ParsedArgs): Promise<number> {
       if (transport === "tcp") spawnFlags.push("--tcp");
       if (flags.bind) spawnFlags.push("--bind", flags.bind);
       if (apiKey) spawnFlags.push("--apikey", apiKey);
-      if (startElevatedDaemon(scriptPath, { flags: spawnFlags }).launched) {
+      // pkexec/run0/sudo strip the environment, so the elevated daemon must
+      // be told explicitly where the invoking user's state dir is; otherwise
+      // it would write endpoint/token/socket files under root's home.
+      if (!flags.stateDir) spawnFlags.push("--state-dir", stateDir());
+      const launch = startElevatedDaemon(scriptPath, { flags: spawnFlags });
+      if (launch.launched) {
         console.log("Elevation requested. Approve the prompt (pkexec / run0 / sudo), then check `pi-elevated status`.");
-        return 0;
+        // Stay alive while the elevation helper authenticates: some setups
+        // tear down detached children when the spawner exits, killing the
+        // prompt (and the daemon) mid-flight. Poll for the daemon's endpoint
+        // file and exit once it appears; pkexec gives up on its own after
+        // its interaction timeout, so a deadline keeps us from hanging forever.
+        const deadline = Date.now() + 120_000;
+        while (Date.now() < deadline) {
+          if (readEndpoint()) {
+            console.log("Daemon started.");
+            return 0;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        console.error("The daemon did not start within 2 minutes — was the prompt declined or timed out?");
+        return 1;
       }
       console.error("No elevation helper found (pkexec, run0, sudo).");
       return 1;

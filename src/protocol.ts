@@ -145,7 +145,19 @@ export function resolveBind(bind: string | undefined, apiKey: string | undefined
   return host;
 }
 
+let stateDirOverride: string | undefined;
+
+/**
+ * Override for the elevated daemon. `start` passes the invoking user's state
+ * dir via --state-dir because pkexec/run0/sudo strip the environment (the
+ * elevated process would otherwise resolve the state dir under root's home).
+ */
+export function setStateDir(override: string | undefined): void {
+  stateDirOverride = override;
+}
+
 export function stateDir(): string {
+  if (stateDirOverride) return stateDirOverride;
   if (platform() === "win32") {
     return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "pi-elevated");
   }
@@ -191,6 +203,18 @@ export function socketPath(): string {
     return `\\\\.\\pipe\\pi-elevated-${process.pid}`;
   }
   return join(stateDir(), "pi-elevated.sock");
+}
+
+/**
+ * uid of the user who invoked the elevation helper, when detectable:
+ * pkexec sets PKEXEC_UID, sudo sets SUDO_UID. run0 exposes no equivalent,
+ * in which case the daemon's state files stay root-owned.
+ */
+export function callerUid(): number | undefined {
+  const raw = process.env.PKEXEC_UID ?? process.env.SUDO_UID;
+  if (!raw) return undefined;
+  const uid = Number(raw);
+  return Number.isInteger(uid) && uid >= 0 ? uid : undefined;
 }
 
 export function isElevated(): boolean {

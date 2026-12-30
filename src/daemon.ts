@@ -1,10 +1,10 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer, type Socket, type AddressInfo } from "node:net";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { platform } from "node:os";
 import {
-  APPROVAL_TIMEOUT_MS, generateToken, isElevated, readStartConfig, resolveBind, tokenMatches,
+  APPROVAL_TIMEOUT_MS, callerUid, generateToken, isElevated, readStartConfig, resolveBind, setStateDir, tokenMatches,
   endpointPath, pidPath, socketPath, startConfigPath, stateDir, tokenPath,
   type ClientMessage, type EndpointInfo, type ExecMessage, type PendingInfo,
   type ServerMessage, type StatusMessage, type TransportKind,
@@ -15,6 +15,8 @@ import { elevatedUser, isWindowsAdmin } from "./elevate.js";
 export interface DaemonOptions {
   apiKey?: string;
   bind?: string;
+  /** State dir passed through by `start` (the invoking user's state dir). */
+  stateDir?: string;
   /** Ignored on Windows (always "http"). Unix-like: "unix" (default) or "tcp". */
   transport?: TransportKind;
 }
@@ -27,6 +29,7 @@ const VERDICT_TTL_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 1024 * 1024;
 
 export async function runDaemon(opts: DaemonOptions = {}): Promise<void> {
+  if (opts.stateDir) setStateDir(opts.stateDir);
   const isWin = platform() === "win32";
   // Resolution order: flag -> env -> user-only start-config file (written by
   // `start` on Windows, where UAC elevation drops the environment).
@@ -57,9 +60,26 @@ export async function runDaemon(opts: DaemonOptions = {}): Promise<void> {
   }
 
   mkdirSync(stateDir(), { recursive: true });
+  // The daemon runs as root but its state dir belongs to the invoking user:
+  // hand ownership back so user-level clients can read the token/endpoint
+  // and connect to the unix socket. pkexec/sudo tell us the caller's uid;
+  // without it (e.g. run0, or started via an all-root login) files stay
+  // root-owned.
+  const uid = callerUid();
+  const handOff = (file: string, mode?: number): void => {
+    if (uid === undefined) return;
+    try {
+      if (mode !== undefined) chmodSync(file, mode);
+      // gid -1 = leave group unchanged (chown(2) convention).
+      chownSync(file, uid, -1);
+    } catch { /* best effort; e.g. filesystems without chown support */ }
+  };
+  handOff(stateDir());
   const token = generateToken();
   writeFileSync(tokenPath(), token, { mode: 0o600 });
   writeFileSync(pidPath(), String(process.pid), { mode: 0o600 });
+  handOff(tokenPath());
+  handOff(pidPath());
 
   const startedAt = new Date().toISOString();
   const user = elevatedUser();
@@ -89,6 +109,7 @@ export async function runDaemon(opts: DaemonOptions = {}): Promise<void> {
       pid: process.pid, startedAt, elevated: true, elevatedUser: user,
     };
     writeFileSync(endpointPath(), JSON.stringify(info, null, 2), { mode: 0o600 });
+    handOff(endpointPath());
   };
 
   const resolvePending = (connectionId: string, approved: boolean): Verdict | undefined => {
@@ -212,6 +233,9 @@ export async function runDaemon(opts: DaemonOptions = {}): Promise<void> {
       const addr = server!.address() as AddressInfo;
       const loc = transport === "unix" ? path : `${host}:${addr.port}`;
       writeEndpoint(transport === "unix" ? { path } : { host: host as string, port: addr.port });
+      // The socket is created root:root (umask-dependent); give the invoking
+      // user ownership so connect() (which needs write access) works for them.
+      if (transport === "unix") handOff(path, 0o600);
       console.log(`pi-elevated daemon listening on ${transport === "unix" ? loc : `tcp://${loc}`} as ${user} (pid ${process.pid})`);
     });
   } else {

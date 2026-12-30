@@ -1,6 +1,6 @@
 {
   "name": "@adix7/pi-elevated",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Run elevated commands from Pi via a separate elevated daemon (no GUI).",
   "type": "module",
   "keywords": [

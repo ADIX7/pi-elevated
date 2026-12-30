@@ -18,6 +18,12 @@ and executes `bash -c` / `pwsh -Command` on its behalf. No GUI anywhere.
     tools can change a pipe's security descriptor. HTTP on loopback has no
     such boundary.
   - **Linux/macOS: a unix socket** by default, or **TCP** with `--tcp`.
+- Because the daemon runs as root, it hands the state dir, token, pid/endpoint
+  files and unix socket back to the invoking user (`pkexec`'s `PKEXEC_UID` /
+  `sudo`'s `SUDO_UID`); the socket is `0600` owned by you, so your
+  user-level clients can read the token and connect. Via `run0` there is no
+  equivalent uid hint, so those files stay root-owned (use `pkexec` or
+  `sudo` if you need user-level access to the state files).
 - The Pi extension registers an `elevated_bash` tool, **disabled by default**.
   `/elevated on` authenticates with the token; the daemon then creates a
   *pending* connection. A human must approve it — via the TUI confirm dialog,
