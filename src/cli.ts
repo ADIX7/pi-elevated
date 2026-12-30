@@ -13,7 +13,16 @@ import {
 
 const scriptPath = join(dirname(fileURLToPath(import.meta.url)), "cli.js");
 
-interface CliFlags { tcp: boolean; bind?: string; apikey?: string; stateDir?: string }
+function packageVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { name?: string; version?: string };
+    return `${pkg.name ?? "pi-elevated"} v${pkg.version ?? "0.0.0"}`;
+  } catch {
+    return "pi-elevated";
+  }
+}
+
+interface CliFlags { tcp: boolean; bind?: string; apikey?: string; stateDir?: string; version?: boolean }
 interface ParsedArgs { cmd?: string; rest: string[]; flags: CliFlags }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -22,7 +31,8 @@ function parseArgs(argv: string[]): ParsedArgs {
   let cmd: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--tcp") flags.tcp = true;
+    if (a === "--version" || a === "-V") flags.version = true;
+    else if (a === "--tcp") flags.tcp = true;
     else if (a === "--bind") flags.bind = argv[++i];
     else if (a === "--apikey") flags.apikey = argv[++i];
     else if (a.startsWith("--bind=")) flags.bind = a.slice("--bind=".length);
@@ -123,6 +133,7 @@ Usage:
   pi-elevated stop                Stop the daemon
 
 Options (start/daemon):
+  --version, -V                   Print the version and exit
   --tcp                           Use TCP instead of a unix socket (unix-like systems only)
   --bind <ip>                     Bind address for the http (Windows) or tcp server
                                   (default 127.0.0.1; non-loopback requires --apikey)
@@ -141,6 +152,10 @@ State dir: ${stateDir()} (token, endpoint.json — user-only)`;
 }
 
 async function main({ cmd, rest, flags }: ParsedArgs): Promise<number> {
+  if (flags.version) {
+    console.log(packageVersion());
+    return 0;
+  }
   const apiKey = apiKeyOf(flags);
   switch (cmd) {
     case "daemon": {

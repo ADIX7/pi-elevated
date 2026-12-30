@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir, platform } from "node:os";
 import { join } from "node:path";
@@ -107,5 +107,14 @@ test("daemon: bad token rejected, approval gates exec, stop works", { skip: plat
     assert.equal(exited, 0);
   } finally {
     daemon.kill("SIGKILL");
+  }
+});
+
+test("cli: --version prints the package version", () => {
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  for (const flag of ["--version", "-V"]) {
+    const res = spawnSync(process.execPath, [cli, flag], { encoding: "utf8", timeout: 10_000 });
+    assert.equal(res.status, 0, `${flag} exits 0`);
+    assert.match(res.stdout.trim(), /^@adix7\/pi-elevated v\d+\.\d+\.\d+/);
   }
 });
